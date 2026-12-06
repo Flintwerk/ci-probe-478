@@ -1,0 +1,77 @@
+# Probe for Flintra decision 478 a (studio #382; #249 condition 7). Public scratch repo: standard runners are free.
+name: probe
+permissions:
+  contents: read
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: probe-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
+jobs:
+  plain-job:
+    name: ${{ github.event.pull_request.draft && 'plain draft' || 'plain' }}
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo plain
+  naked:
+    name: ${{ github.event.pull_request.draft && 'naked draft' || 'naked' }}
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo naked
+  changes:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-slim
+    outputs:
+      run: ${{ steps.t.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: t
+        run: if [ -f touched ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+  shard-job:
+    name: ${{ github.event.pull_request.draft && format('shard ({0}/2) draft', matrix.shard) || format('shard ({0}/2)', matrix.shard) }}
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    runs-on: ${{ needs.changes.outputs.run == 'false' && 'ubuntu-slim' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: if [ -f slow ]; then sleep 120; fi; if [ -f fail ]; then exit 1; fi
+  area-job:
+    name: ${{ github.event.pull_request.draft && format('area ({0}/2) draft', matrix.shard) || format('area ({0}/2)', matrix.shard) }}
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.run != 'false' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: if [ -f slow ]; then sleep 120; fi; if [ -f fail ]; then exit 1; fi
+  summary-job:
+    name: ${{ github.event.pull_request.draft && 'summary draft' || 'summary' }}
+    needs: [changes, area-job]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-slim
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          AREAS: ${{ needs.area-job.result }}
+        run: |
+          echo "changes=$CHANGES run=$RUN areas=$AREAS"
+          [ "$CHANGES" = success ] || { echo "::error::changes $CHANGES"; exit 1; }
+          if [ "$RUN" = false ]; then [ "$AREAS" = skipped ] || { echo "::error::areas $AREAS with no area touched"; exit 1; }
+          else [ "$AREAS" = success ] || { echo "::error::areas $AREAS"; exit 1; }; fi
